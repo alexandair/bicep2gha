@@ -1,0 +1,118 @@
+name: Deploy Storage Account
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy'
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+      location:
+        description: 'Azure Region'
+        required: false
+        default: 'northeurope'
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - 'bicep/templates/storage-account.bicep'
+      - 'bicep/templates/storage-account.*.bicepparam'
+      - '.github/workflows/deploy-storage-account.yml'
+
+permissions:
+  id-token: write   # Required for OIDC authentication
+  contents: read
+
+env:
+  AZURE_RESOURCEGROUP_NAME: demowebsite-rg
+
+jobs:
+  lint:
+    name: Lint Bicep Template
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+      - name: Run Bicep linter
+        run: az bicep build --file bicep/templates/storage-account.bicep
+
+  validate:
+    name: Validate Bicep Template
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Sign in to Azure
+        uses: azure/login@v1
+        with:
+          client-id: ${{ secrets.AZURE_UAMI_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run preflight validation
+        uses: azure/arm-deploy@v1
+        with:
+          deploymentName: ${{ github.run_number }}
+          resourceGroupName: ${{ env.AZURE_RESOURCEGROUP_NAME }}
+          template: ./bicep/templates/storage-account.bicep
+          parameters: ./bicep/templates/storage-account.${{ github.event.inputs.environment || 'dev' }}.bicepparam
+          deploymentMode: Validate
+
+  preview:
+    name: Preview Changes (What-If)
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Sign in to Azure
+        uses: azure/login@v1
+        with:
+          client-id: ${{ secrets.AZURE_UAMI_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run what-if
+        uses: azure/arm-deploy@v1
+        with:
+          failOnStdErr: false
+          resourceGroupName: ${{ env.AZURE_RESOURCEGROUP_NAME }}
+          template: ./bicep/templates/storage-account.bicep
+          parameters: ./bicep/templates/storage-account.${{ github.event.inputs.environment || 'dev' }}.bicepparam
+          additionalArguments: --what-if
+
+  deploy:
+    name: Deploy Storage Account
+    runs-on: ubuntu-latest
+    needs: preview
+    environment: ${{ github.event.inputs.environment || 'dev' }}
+    outputs:
+      storageAccountName: ${{ steps.deploy.outputs.storageAccountName }}
+      storageAccountId: ${{ steps.deploy.outputs.storageAccountId }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Sign in to Azure
+        uses: azure/login@v1
+        with:
+          client-id: ${{ secrets.AZURE_UAMI_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy Bicep template
+        id: deploy
+        uses: azure/arm-deploy@v1
+        with:
+          failOnStdErr: false
+          deploymentName: ${{ github.run_number }}
+          resourceGroupName: ${{ env.AZURE_RESOURCEGROUP_NAME }}
+          template: ./bicep/templates/storage-account.bicep
+          parameters: ./bicep/templates/storage-account.${{ github.event.inputs.environment || 'dev' }}.bicepparam
